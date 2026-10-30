@@ -349,6 +349,38 @@ function buildSmsMessage(templateKey, customText, config, ticket) {
   return text;
 }
 
+// ── Verrou de fiche (Android prioritaire) ──────────────────────────
+// Une fiche ouverte sur un poste Android est fermée sur les autres postes.
+// Les appels échouent silencieusement (aperçu sans serveur) : sans réponse,
+// aucun verrou n'est appliqué.
+const IS_ANDROID = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
+const CLIENT_ID =
+  (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : "c" + Math.random().toString(36).slice(2) + Date.now());
+
+async function lockCall(ticketId, acquire) {
+  try {
+    const r = await fetch("/api/lock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticketId, clientId: CLIENT_ID, android: IS_ANDROID, acquire: !!acquire }),
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+function unlockCall(ticketId) {
+  try {
+    fetch("/api/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticketId, clientId: CLIENT_ID }),
+    }).catch(() => {});
+  } catch {}
+}
+
 function openSms(phone, message) {
   const cleanPhone = String(phone || "").replace(/\s+/g, "");
   const url = `sms:${cleanPhone}?body=${encodeURIComponent(message)}`;
@@ -1348,7 +1380,27 @@ export default function App() {
     setView("edit");
   }, []);
 
-  const openEdit = (ticket) => {
+  const openEdit = async (ticket) => {
+    if (ticket && ticket.id) {
+      const r = await lockCall(ticket.id, true);
+      if (r && r.locked) {
+        setError("Cette fiche est ouverte sur Android. Réessayez dans un instant.");
+        setTimeout(() => setError(""), 5000);
+        return;
+      }
+      if (r && r.others) {
+        // Laisse aux autres postes le temps d'enregistrer et de fermer la
+        // fiche, puis relit la version à jour.
+        setNotice("Fermeture de la fiche sur l'autre poste…");
+        await new Promise((res) => setTimeout(res, 6500));
+        try {
+          const fresh = await window.storage.get(`sav:ticket:${ticket.id}`);
+          if (fresh && fresh.value) ticket = JSON.parse(fresh.value);
+        } catch {}
+        setNotice("");
+      }
+    }
+    openedSnapshotRef.current = JSON.stringify(ticket);
     setCurrent(JSON.parse(JSON.stringify(ticket)));
     setNomTouched(false);
     setTelephoneTouched(false);
@@ -1361,7 +1413,9 @@ export default function App() {
     setView("edit");
   };
 
+  const openedSnapshotRef = useRef("");
   const backToList = () => {
+    if (current && current.id) unlockCall(current.id);
     setView("list");
     setCurrent(null);
     setNomTouched(false);
@@ -1373,6 +1427,30 @@ export default function App() {
     adresseEditedRef.current = false;
     setLastAutoSave(null);
   };
+
+  // Signal de présence toutes les 5 s tant qu'une fiche existante est
+  // ouverte. Si un poste Android a pris la fiche, on enregistre les
+  // modifications éventuelles puis on revient à la liste.
+  const openId = view === "edit" && current ? current.id : null;
+  useEffect(() => {
+    if (!openId) return;
+    let stopped = false;
+    const beat = async () => {
+      const r = await lockCall(openId, false);
+      if (stopped || !r || !r.locked) return;
+      stopped = true;
+      const cur = currentRef.current;
+      try {
+        if (cur && JSON.stringify(cur) !== openedSnapshotRef.current) await persistTicketRef.current(cur);
+      } catch {}
+      backToListRef.current();
+      setNotice(`Fiche enregistrée et fermée : elle vient d'être ouverte sur ${r.byAndroid ? "Android" : "un autre poste"}.`);
+      setTimeout(() => setNotice(""), 8000);
+    };
+    beat();
+    const t = setInterval(beat, 5000);
+    return () => { stopped = true; clearInterval(t); };
+  }, [openId]);
 
   // Logique de sauvegarde partagée entre l'enregistrement manuel et la
   // sauvegarde automatique silencieuse. Ne dépend pas du state `current`
@@ -1444,6 +1522,10 @@ export default function App() {
     });
     return toSave;
   }, []);
+  const persistTicketRef = useRef(null);
+  persistTicketRef.current = persistTicket;
+  const backToListRef = useRef(null);
+  backToListRef.current = backToList;
 
   const saveTicket = async () => {
     if (!current) return;

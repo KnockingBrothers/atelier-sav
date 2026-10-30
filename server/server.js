@@ -48,6 +48,54 @@ app.delete("/api/storage/:key", (req, res) => {
   res.json({ deleted: true });
 });
 
+// Verrou de fiche : une fiche n'est ouverte que sur un poste à la fois.
+// Priorité : Android > PC. À priorité égale, le dernier poste qui ouvre la
+// fiche gagne : l'autre poste enregistre puis ferme sa fiche. Un PC ne peut
+// pas ouvrir une fiche tenue par un Android (refusé). Tout est en mémoire :
+// chaque poste renvoie un signal toutes les 5 s, le verrou expire après 20 s
+// sans signal (onglet fermé, batterie vide...).
+const LOCK_TTL = 20000;
+const locks = new Map(); // ticketId -> { clientId, android, at }
+
+function sweepLocks(now) {
+  for (const [id, l] of locks) if (now - l.at > LOCK_TTL) locks.delete(id);
+}
+
+// { ticketId, clientId, android, acquire }
+//  - acquire : ouverture de la fiche (prend le verrou si la priorité le permet)
+//  - sinon : signal de présence ; répond locked:true si un autre poste a pris
+//    le verrou (la fiche doit alors être fermée).
+app.post("/api/lock", (req, res) => {
+  const { ticketId, clientId, android, acquire } = req.body || {};
+  if (typeof ticketId !== "string" || typeof clientId !== "string" || ticketId.length > 100 || clientId.length > 100) {
+    return res.status(400).json({ error: "parametres_invalides" });
+  }
+  const now = Date.now();
+  sweepLocks(now);
+  const isAndroid = !!android;
+  const lock = locks.get(ticketId);
+  const heldByOther = !!lock && lock.clientId !== clientId;
+  if (acquire) {
+    if (heldByOther && lock.android && !isAndroid) {
+      return res.json({ ok: false, locked: true, byAndroid: true });
+    }
+    locks.set(ticketId, { clientId, android: isAndroid, at: now });
+    return res.json({ ok: true, locked: false, others: heldByOther });
+  }
+  if (heldByOther) return res.json({ ok: false, locked: true, byAndroid: lock.android });
+  locks.set(ticketId, { clientId, android: isAndroid, at: now });
+  res.json({ ok: true, locked: false });
+});
+
+app.post("/api/unlock", (req, res) => {
+  const { ticketId, clientId } = req.body || {};
+  if (typeof ticketId === "string" && typeof clientId === "string") {
+    const lock = locks.get(ticketId);
+    if (lock && lock.clientId === clientId) locks.delete(ticketId);
+  }
+  res.json({ ok: true });
+});
+
 // Impression directe d'une étiquette POS80 : le serveur envoie les
 // commandes ESC/POS à l'imprimante réseau (port TCP 9100, adresse du
 // réseau local uniquement), coupe comprise.
