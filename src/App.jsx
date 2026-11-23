@@ -1900,14 +1900,16 @@ export default function App() {
     setMailModalOpen(true);
   };
 
-  const sendEmailTemplate = (key, customText = "") => {
+  const sendEmailTemplate = async (key, customText = "") => {
     if (key === "custom" && !customText) {
       setMailStep("custom");
       return;
     }
     const { subject, body } = buildEmailMessage(key, customText, companyConfig, current);
-    openEmail(current.email, subject, body);
     setMailModalOpen(false);
+    const tpl = SMS_TEMPLATES.find((t) => t.key === key);
+    await logSms(tpl ? tpl.label : key, {}, "E-mail");
+    openEmail(current.email, subject, body);
   };
 
   // Raccourci Alt + M puis N : enregistre la fiche et la passe aussitôt en
@@ -2027,24 +2029,58 @@ export default function App() {
     }
   };
 
-  const sendSmsTemplate = (key) => {
+  // Ajoute dans "Remarque additionnelle" une ligne « JJ/MM/AAAA HH:MM – SMS :
+  // type » (ou « E-mail : type ») à chaque SMS ou e-mail ouvert pour le client, et enregistre tout de suite la
+  // fiche (si elle existe déjà) pour ne pas perdre la trace. On ne peut pas
+  // savoir si le SMS a réellement été envoyé depuis l'application de SMS :
+  // la ligne est écrite au moment où elle s'ouvre.
+  const logSms = (label, extra = {}, canal = "SMS") => {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    const line = `${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())} – ${canal} : ${label}`;
+    const base = (current.remarque || "").trimEnd();
+    const updated = { ...current, ...extra, remarque: base ? `${base}\n${line}` : line };
+    update({ ...extra, remarque: updated.remarque });
+    return savePromptly(updated);
+  };
+
+  // Enregistre la fiche AVANT d'ouvrir l'application SMS / la messagerie :
+  // sur Android, l'ouverture de l'application SMS met le navigateur en
+  // arrière-plan et peut interrompre un enregistrement encore en cours. On
+  // n'attend pas plus de 4 s pour ne jamais bloquer l'envoi du message.
+  const savePromptly = async (ticketData) => {
+    if (!ticketData.id) return;
+    try {
+      await Promise.race([persistTicket(ticketData), new Promise((res) => setTimeout(res, 4000))]);
+    } catch {}
+  };
+
+  const sendSmsTemplate = async (key) => {
     if (key === "custom") {
       setSmsStep("custom");
       return;
     }
     const message = buildSmsMessage(key, "", companyConfig, current);
-    // "Récap Sur site" n'est pas destiné au client : on ouvre l'app SMS
-    // sans destinataire pré-rempli, à choisir soi-même.
-    openSms(key === "surSiteRecap" ? "" : current.telephone, message);
+    const phone = key === "surSiteRecap" ? "" : current.telephone;
     setSmsModalOpen(false);
     // Choisir "Appareil prêt" alors que la fiche est au statut "Prêt" la
-    // fait automatiquement basculer en "Appel/SMS" (et enregistre ce
-    // changement tout de suite, sans attendre un clic sur Enregistrer).
-    if (key === "pret" && current.statut === "Prêt") {
-      const updated = { ...current, statut: "Appel/SMS" };
-      update({ statut: "Appel/SMS" });
-      persistTicket(updated).catch(() => {});
+    // fait automatiquement basculer en "Appel/SMS", ENREGISTRÉ tout de
+    // suite (sans attendre un clic sur Enregistrer) avant l'ouverture de
+    // l'application SMS.
+    const extra = key === "pret" && current.statut === "Prêt" ? { statut: "Appel/SMS" } : {};
+    // "Récap Sur site" n'est pas destiné au client : on ouvre l'app SMS
+    // sans destinataire pré-rempli, à choisir soi-même, sans trace.
+    if (key === "surSiteRecap") {
+      if (extra.statut) {
+        update(extra);
+        await savePromptly({ ...current, ...extra });
+      }
+      openSms(phone, message);
+      return;
     }
+    const tpl = SMS_TEMPLATES.find((t) => t.key === key);
+    await logSms(tpl ? tpl.label : key, extra);
+    openSms(phone, message);
   };
 
   const callClientNow = () => {
@@ -2052,10 +2088,11 @@ export default function App() {
     setSmsModalOpen(false);
   };
 
-  const sendCustomSms = () => {
+  const sendCustomSms = async () => {
     const message = buildSmsMessage("custom", smsCustomText, companyConfig);
-    openSms(current.telephone, message);
     setSmsModalOpen(false);
+    await logSms("Message personnalisé");
+    openSms(current.telephone, message);
   };
 
   // Ligne compacte utilisée dans Archivées/Non réclamé à la place de la
@@ -2289,8 +2326,14 @@ export default function App() {
         .sav-ck-status { font-size:10.5px; font-weight:700; padding:3px 8px; border-radius:5px; min-width:34px; text-align:center; }
         .sav-actions-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:16px 24px; border-top:1px solid var(--line); flex-wrap:wrap; }
         .sav-actions-left, .sav-actions-right { display:flex; gap:8px; flex-wrap:wrap; }
-        .sav-notice { display:flex; align-items:center; gap:8px; background:rgba(79,176,138,0.12); border:1px solid #4FB08A; color:#A9E0C6; padding:10px 14px; border-radius:8px; font-size:13px; margin:0 24px 12px; }
-        .sav-error { display:flex; align-items:center; gap:8px; background:rgba(226,96,79,0.12); border:1px solid var(--red); color:#F5B8B0; padding:10px 14px; border-radius:8px; font-size:13px; margin:0 24px 12px; }
+        /* Messages affichés au milieu de l'écran (visibles quelle que soit la
+           position de défilement) ; un clic dessus les ferme. */
+        .sav-notice, .sav-error { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:3000; display:flex; align-items:center; gap:10px; width:max-content; max-width:min(520px, calc(100vw - 32px)); padding:16px 20px; border-radius:12px; font-size:14.5px; line-height:1.4; cursor:pointer; box-shadow:0 12px 40px rgba(0,0,0,0.55); animation:savToastIn .18s ease-out; }
+        .sav-notice { background:#12261E; border:1px solid #4FB08A; color:#B8EAD2; }
+        .sav-error { background:#2B1613; border:1px solid var(--red); color:#F8C4BD; }
+        .sav-toast-hint { display:block; font-size:11px; opacity:.65; margin-top:4px; }
+        @keyframes savToastIn { from { opacity:0; transform:translate(-50%,-46%); } to { opacity:1; transform:translate(-50%,-50%); } }
+        @media print { .sav-notice, .sav-error { display:none !important; } }
         .sav-confirm { position:fixed; inset:0; background:rgba(0,0,0,0.6); display:flex; align-items:center; justify-content:center; z-index:50; border-radius:14px; }
         .sav-confirm-box { background:var(--graphite-900); border:1px solid var(--line); border-radius:12px; padding:20px 22px; max-width:320px; }
         .sav-sms-box { width:320px; max-width:90vw; text-align:left; }
@@ -2339,12 +2382,19 @@ export default function App() {
       `}</style>
 
       {error && (
-        <div className="sav-error">
-          <AlertCircle size={16} />
-          {error}
+        <div className="sav-error" role="alert" onClick={() => setError("")} title="Cliquer pour fermer">
+          <AlertCircle size={20} style={{ flexShrink: 0 }} />
+          <div>
+            {error}
+            <span className="sav-toast-hint">Cliquer pour fermer</span>
+          </div>
         </div>
       )}
-      {notice && !error && <div className="sav-notice">{notice}</div>}
+      {notice && !error && (
+        <div className="sav-notice" role="status" onClick={() => setNotice("")} title="Cliquer pour fermer">
+          {notice}
+        </div>
+      )}
 
       {view === "list" && (
         <>

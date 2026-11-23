@@ -208,6 +208,10 @@ Selon le statut de la fiche, un choix de messages prédéfinis s'affiche :
 
 **Cartouche compatible** : message proposé uniquement pour une imprimante au statut Attente retour client (SMS et e-mail). Il explique que le blocage vient de cartouches compatibles détectées comme non originales et qu'il faut acheter une cartouche d'origine. Si la **Tarification** de la fiche est renseignée, le détail (pièces, main d'œuvre, total) est ajouté au message.
 
+**Messages d'erreur et d'information au centre de l'écran** — les messages (champ obligatoire manquant, imprimante injoignable, fiche ouverte sur Android, confirmations…) s'affichent au milieu de l'écran, quelle que soit la position de défilement ; un clic dessus les ferme.
+
+**Trace dans la fiche** : à chaque SMS ou e-mail ouvert pour le client, une ligne est ajoutée automatiquement à la fin de « Remarque additionnelle », au format `JJ/MM/AAAA HH:MM – SMS : type du message` ou `… – E-mail : type du message` (par exemple « 05/11/2026 11:40 – SMS : Réparation impossible »), et la fiche est enregistrée aussitôt. La fiche est enregistrée **avant** l'ouverture de l'application SMS ou de la messagerie (sur Android, l'ouverture de l'application SMS pourrait sinon interrompre l'enregistrement) : c'est ce qui enregistre aussi le passage automatique de « Prêt » à « Appel/SMS » quand on envoie le SMS « Appareil prêt ». La ligne est écrite à l'ouverture de l'application SMS ou de la messagerie : il est impossible de savoir si le message a réellement été envoyé. Le « Récap Sur site » (qui n'est pas destiné au client) n'est pas tracé.
+
 Le mot « appareil » dans les messages est **remplacé automatiquement selon le Service de la fiche** (avec accord au féminin : « prête », « réparée », « la récupérer ») :
 
 | Service | Terme employé |
