@@ -27,6 +27,12 @@ window.storage = {
     await request("DELETE", `/api/storage/${encodeURIComponent(key)}`);
     return { key, deleted: true, shared: true };
   },
+  // Toutes les valeurs d'un préfixe en une seule requête ; null si le serveur
+  // est une ancienne version (l'appelant retombe alors sur list + get).
+  async listAll(prefix = "") {
+    const data = await request("GET", `/api/storage-bulk?prefix=${encodeURIComponent(prefix)}`);
+    return data && Array.isArray(data.items) ? data.items : null;
+  },
   async list(prefix = "") {
     const data = await request("GET", `/api/storage?prefix=${encodeURIComponent(prefix)}`);
     return { keys: (data && data.keys) || [], prefix, shared: true };

@@ -1121,14 +1121,28 @@ export default function App() {
     const { silent = false } = opts;
     if (silent) setSyncing(true);
     try {
-      const list = await window.storage.list("sav:ticket:");
-      const keys = list && list.keys ? list.keys : [];
       const loaded = [];
-      for (const k of keys) {
-        try {
-          const r = await window.storage.get(k);
-          if (r && r.value) loaded.push(JSON.parse(r.value));
-        } catch {}
+      // Une seule requête pour toutes les fiches (serveur récent) ; sinon
+      // (ancien serveur, aperçu) une requête par fiche.
+      let items = null;
+      try {
+        items = window.storage.listAll ? await window.storage.listAll("sav:ticket:") : null;
+      } catch {}
+      if (items) {
+        for (const it of items) {
+          try {
+            if (it && it.value) loaded.push(JSON.parse(it.value));
+          } catch {}
+        }
+      } else {
+        const list = await window.storage.list("sav:ticket:");
+        const keys = list && list.keys ? list.keys : [];
+        for (const k of keys) {
+          try {
+            const r = await window.storage.get(k);
+            if (r && r.value) loaded.push(JSON.parse(r.value));
+          } catch {}
+        }
       }
       loaded.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
@@ -1779,6 +1793,42 @@ export default function App() {
   };
 
   const update = (patch) => setCurrent((c) => ({ ...c, ...patch }));
+  // Changement de statut : la fiche est enregistrée automatiquement, sans
+  // quitter la fiche (comme pour l'impression POS80). Pas d'enregistrement
+  // automatique pour une fiche pas encore créée. Si Nom / Téléphone / Service
+  // ou un "Préciser" obligatoire manque, le statut change à l'écran mais
+  // n'est pas enregistré : un message l'indique.
+  const changeStatut = async (patch) => {
+    const updated = { ...current, ...patch };
+    update(patch);
+    if (!current || !current.id) return;
+    if (!updated.nom.trim() || !updated.telephone.trim() || !updated.service) {
+      setError("Statut non enregistré : le nom, le téléphone et le service du client sont requis.");
+      return;
+    }
+    const mp = missingPrecision(updated);
+    if (mp) {
+      setPrecisionTouched(true);
+      setError(`Statut non enregistré : précisez l'intervention « ${mp} » (obligatoire quand elle est à faire).`);
+      return;
+    }
+    try {
+      const saved = await persistTicket(updated);
+      // Récupère les champs calculés à l'enregistrement (dates, archivage,
+      // Non réclamé…) sans écraser une modification plus récente.
+      const keys = ["id", "createdAt", "updatedAt", "restituedAt", "archived", "archivedAt", "appelSmsAt", "attenteRetourAt", "nonReclame", "nonReclameAt", "nonReclameStatut"];
+      setCurrent((c) => {
+        if (!c || c.id !== saved.id || c.statut !== saved.statut) return c;
+        const merged = { ...c };
+        for (const k of keys) merged[k] = saved[k];
+        return merged;
+      });
+      setNotice(`Statut « ${updated.service === "Sur site" && updated.statut === "Prêt" ? "Effectué" : updated.statut} » enregistré.`);
+      setTimeout(() => setNotice(""), 3000);
+    } catch {
+      setError("Échec de l'enregistrement du statut. Réessayez.");
+    }
+  };
   const updateAcc = (patch) => setCurrent((c) => ({ ...c, accessoires: { ...c.accessoires, ...patch } }));
   const addPieceRow = () => {
     setCurrent((c) => {
@@ -2737,14 +2787,14 @@ export default function App() {
                         // quelle, elle remet immédiatement la fiche en "En
                         // cours" tout en gardant une trace visible (texte
                         // Lime affiché sous Panne constatée).
-                        update({ statut: "En cours", reparationValideeParClient: true });
+                        changeStatut({ statut: "En cours", reparationValideeParClient: true });
                       } else if (val === "Attente retour client") {
                         // Si la fiche repasse en Attente retour client, le
                         // marqueur "Réparation validée par le client" n'a
                         // plus lieu d'être : on l'efface.
-                        update({ statut: val, reparationValideeParClient: false });
+                        changeStatut({ statut: val, reparationValideeParClient: false });
                       } else {
-                        update({ statut: val });
+                        changeStatut({ statut: val });
                       }
                     }}
                   >

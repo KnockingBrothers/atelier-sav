@@ -5,7 +5,7 @@
 > **Le SAV, sans le papier qui se perd.**
 
 ![Licence](https://img.shields.io/badge/licence-AGPL%20v3-blue)
-![Version](https://img.shields.io/badge/version-V260610-green)
+![Version](https://img.shields.io/badge/version-V263012-green)
 ![Node](https://img.shields.io/badge/node-%E2%89%A5%2018-339933)
 ![Base](https://img.shields.io/badge/base-SQLite-003B57)
 
@@ -14,7 +14,7 @@ Atelier SAV remplace le formulaire papier de prise en charge par une application
 Il a été écrit par un technicien de maintenance informatique pour son propre atelier, puis publié pour que d'autres puissent s'en servir ou l'adapter.
 
 **Licence :** [AGPL v3](LICENSE) — voir la section [Licence](#licence).
-**Version :** V260610 — le format est `VYYddMM` : année sur 2 chiffres, jour, mois. Exemple : le 6 octobre 2026 donne `V260610`.
+**Version :** V263012 — le format est `VYYddMM` : année sur 2 chiffres, jour, mois. Exemple : le 6 octobre 2026 donne `V260610`.
 
 ## Sommaire
 
@@ -208,6 +208,8 @@ Selon le statut de la fiche, un choix de messages prédéfinis s'affiche :
 
 **Cartouche compatible** : message proposé uniquement pour une imprimante au statut Attente retour client (SMS et e-mail). Il explique que le blocage vient de cartouches compatibles détectées comme non originales et qu'il faut acheter une cartouche d'origine. Si la **Tarification** de la fiche est renseignée, le détail (pièces, main d'œuvre, total) est ajouté au message.
 
+**Statut enregistré automatiquement** — quand on change le statut d'une fiche déjà créée, elle est enregistrée immédiatement (sans quitter la fiche) avec le message « Statut … enregistré ». Pour une fiche pas encore créée, rien n'est enregistré tant qu'on n'a pas cliqué sur Enregistrer. Si le nom, le téléphone, le service ou un « Préciser » obligatoire manque, le statut change à l'écran mais n'est pas enregistré et un message l'indique.
+
 **Messages d'erreur et d'information au centre de l'écran** — les messages (champ obligatoire manquant, imprimante injoignable, fiche ouverte sur Android, confirmations…) s'affichent au milieu de l'écran, quelle que soit la position de défilement ; un clic dessus les ferme.
 
 **Trace dans la fiche** : à chaque SMS ou e-mail ouvert pour le client, une ligne est ajoutée automatiquement à la fin de « Remarque additionnelle », au format `JJ/MM/AAAA HH:MM – SMS : type du message` ou `… – E-mail : type du message` (par exemple « 05/11/2026 11:40 – SMS : Réparation impossible »), et la fiche est enregistrée aussitôt. La fiche est enregistrée **avant** l'ouverture de l'application SMS ou de la messagerie (sur Android, l'ouverture de l'application SMS pourrait sinon interrompre l'enregistrement) : c'est ce qui enregistre aussi le passage automatique de « Prêt » à « Appel/SMS » quand on envoie le SMS « Appareil prêt ». La ligne est écrite à l'ouverture de l'application SMS ou de la messagerie : il est impossible de savoir si le message a réellement été envoyé. Le « Récap Sur site » (qui n'est pas destiné au client) n'est pas tracé.
@@ -373,6 +375,19 @@ Sans argument, liste les sauvegardes disponibles. Pour restaurer une sauvegarde 
 
 Le script arrête l'application, garde une copie de sécurité de la base actuelle (au cas où), restaure la sauvegarde choisie, puis redémarre l'application.
 
+### Optimisation de la base de données
+
+La base SQLite est réglée pour être rapide et peu éprouvante pour la carte SD :
+
+- **Mode WAL** (`journal_mode = WAL`, `synchronous = NORMAL`) : les lectures ne bloquent plus les écritures quand plusieurs postes travaillent en même temps, et les écritures sont plus rapides. Deux fichiers `atelier-sav.db-wal` et `atelier-sav.db-shm` apparaissent à côté de la base : c'est normal, ne les supprimez pas pendant que le serveur tourne. Ils sont fusionnés dans la base à chaque arrêt propre du serveur (pm2 stop / restart).
+- **Chargement des fiches en une seule requête** (`/api/storage-bulk`) au lieu d'une requête par fiche : la synchronisation toutes les 20 secondes est environ 10 fois plus rapide en local, et bien davantage encore à travers le Wi-Fi d'un téléphone.
+- **Requêtes préparées** une seule fois et recherches par intervalle de clés (index utilisé).
+- **Maintenance quotidienne automatique** (`PRAGMA optimize` et nettoyage du fichier -wal), sans interruption.
+
+Maintenance manuelle (une fois par mois par exemple) : `./optimiser-db.sh` fait une sauvegarde, vérifie l'intégrité de la base, la compacte (VACUUM) et affiche les tailles avant / après. L'application est arrêtée quelques secondes puis redémarrée automatiquement.
+
+La sauvegarde (`backup.sh`) reste valable en mode WAL. `restore.sh` fusionne le fichier -wal avant la copie de sécurité et supprime les fichiers -wal / -shm de l'ancienne base après la restauration. **Si vous copiez la base à la main**, arrêtez d'abord le serveur ou utilisez `backup.sh`.
+
 ### Important : protéger contre une panne matérielle
 
 Une sauvegarde stockée sur le même disque que le serveur ne protège **pas** contre une panne de disque, un vol, ou une casse du Raspberry Pi/serveur. Pour une vraie protection, copiez aussi régulièrement le dossier `~/atelier-sav-backups/` ailleurs (un autre ordinateur, une clé USB, un NAS, un espace cloud...). La ligne `rsync` en commentaire à la fin de `backup.sh` peut automatiser cet envoi si vous avez une autre machine accessible en SSH.
@@ -432,6 +447,7 @@ atelier-sav/
 ├── vite.config.js
 ├── deploy.sh                script de mise à jour automatisée (à configurer)
 ├── backup.sh                 sauvegarde de la base de données (rotation sur les 30 dernières)
+├── optimiser-db.sh           maintenance : intégrité, compactage (VACUUM), statistiques
 ├── restore.sh                 restauration d'une sauvegarde
 ├── index.html
 ├── android/                 code source de l'application Android (WebView + scanner + pont natif)

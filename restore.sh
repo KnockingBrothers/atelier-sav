@@ -36,6 +36,12 @@ pm2 stop "$PM2_APP_NAME" || true
 
 # Sécurité : on garde une copie de la base actuelle avant de l'écraser,
 # au cas où la restauration ne serait pas celle voulue.
+# La base fonctionne en mode WAL : on fusionne d'abord le fichier -wal dans
+# la base pour que la copie de sécurité soit complète.
+if [ -f "$DB_FILE" ]; then
+  sqlite3 "$DB_FILE" "PRAGMA wal_checkpoint(TRUNCATE);" > /dev/null 2>&1 || true
+fi
+
 if [ -f "$DB_FILE" ]; then
   SAFETY_COPY="$DB_FILE.avant-restauration-$(date +%Y%m%d-%H%M%S)"
   cp "$DB_FILE" "$SAFETY_COPY"
@@ -47,6 +53,9 @@ TMP_FILE=$(mktemp)
 gunzip -c "$BACKUP_FILE" > "$TMP_FILE"
 cp "$TMP_FILE" "$DB_FILE"
 rm "$TMP_FILE"
+# Supprime les fichiers WAL de l'ancienne base : ils ne correspondent pas à
+# la base restaurée et pourraient la corrompre.
+rm -f "$DB_FILE-wal" "$DB_FILE-shm"
 
 echo "→ Redémarrage de l'application..."
 pm2 restart "$PM2_APP_NAME" || pm2 start "npm run server" --name "$PM2_APP_NAME"

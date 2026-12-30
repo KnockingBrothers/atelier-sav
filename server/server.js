@@ -8,6 +8,24 @@ import { buildLabel, isAllowedPrinterIp } from "./escpos.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const db = new Database(path.join(__dirname, "atelier-sav.db"));
+
+// Réglages de performance SQLite :
+//  - WAL : les lectures ne bloquent plus les écritures (plusieurs postes en
+//    même temps) et les écritures sont bien plus rapides et moins
+//    éprouvantes pour la carte SD d'un Raspberry Pi ;
+//  - synchronous NORMAL : sûr en mode WAL (aucune corruption possible, au
+//    pire les toutes dernières secondes sont perdues en cas de coupure
+//    électrique) ;
+//  - busy_timeout : attend jusqu'à 5 s au lieu d'échouer si la base est
+//    occupée ;
+//  - cache et fichiers temporaires en mémoire.
+db.pragma("journal_mode = WAL");
+db.pragma("synchronous = NORMAL");
+db.pragma("busy_timeout = 5000");
+db.pragma("cache_size = -16000"); // 16 Mo
+db.pragma("temp_store = MEMORY");
+db.pragma("wal_autocheckpoint = 1000");
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS storage (
     key TEXT PRIMARY KEY,
@@ -15,19 +33,70 @@ db.exec(`
   )
 `);
 
+// Requêtes préparées une seule fois (plus rapide que de les recompiler à
+// chaque appel). Les listes par préfixe utilisent un intervalle de clés
+// (key >= préfixe AND key < préfixe+) qui exploite l'index de la clé
+// primaire, contrairement à LIKE qui parcourait toute la table.
+const stmts = {
+  get: db.prepare("SELECT value FROM storage WHERE key = ?"),
+  set: db.prepare(
+    "INSERT INTO storage (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ),
+  del: db.prepare("DELETE FROM storage WHERE key = ?"),
+  keys: db.prepare("SELECT key FROM storage WHERE key >= ? AND key < ? ORDER BY key"),
+  all: db.prepare("SELECT key, value FROM storage WHERE key >= ? AND key < ? ORDER BY key"),
+};
+// Borne haute d'un intervalle de préfixe : le préfixe avec son dernier
+// caractère incrémenté ("sav:ticket:" -> "sav:ticket;").
+function prefixRange(prefix) {
+  const p = String(prefix || "");
+  if (p === "") return ["", "\uffff"];
+  return [p, p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1)];
+}
+
+// Maintenance quotidienne : met à jour les statistiques de l'optimiseur et
+// ramène le fichier -wal à zéro (sans bloquer les utilisateurs).
+function maintenance() {
+  try {
+    db.pragma("optimize");
+    db.pragma("wal_checkpoint(TRUNCATE)");
+  } catch (e) {
+    console.error("Maintenance base :", e.message);
+  }
+}
+maintenance();
+setInterval(maintenance, 24 * 60 * 60 * 1000).unref();
+
+// Arrêt propre : ferme la base (ce qui fusionne le fichier -wal dans le
+// fichier principal) quand pm2 arrête ou redémarre l'application.
+function shutdown() {
+  try { db.close(); } catch {}
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+
 const app = express();
 app.use(express.json({ limit: "5mb" }));
 
 // Liste les clés (fiches) qui commencent par un préfixe donné
 app.get("/api/storage", (req, res) => {
-  const prefix = req.query.prefix || "";
-  const rows = db.prepare("SELECT key FROM storage WHERE key LIKE ? ORDER BY key").all(prefix + "%");
-  res.json({ keys: rows.map((r) => r.key) });
+  const [lo, hi] = prefixRange(req.query.prefix);
+  res.json({ keys: stmts.keys.all(lo, hi).map((r) => r.key) });
+});
+
+// Renvoie toutes les fiches d'un préfixe en UNE seule requête (clés et
+// valeurs). Remplace une requête par fiche : la synchronisation toutes les
+// 20 secondes est beaucoup plus légère pour le serveur, le réseau et les
+// téléphones.
+app.get("/api/storage-bulk", (req, res) => {
+  const [lo, hi] = prefixRange(req.query.prefix);
+  res.json({ items: stmts.all.all(lo, hi) });
 });
 
 // Lit une fiche
 app.get("/api/storage/:key", (req, res) => {
-  const row = db.prepare("SELECT value FROM storage WHERE key = ?").get(req.params.key);
+  const row = stmts.get.get(req.params.key);
   if (!row) return res.status(404).json({ error: "not_found" });
   res.json({ key: req.params.key, value: row.value });
 });
@@ -36,15 +105,13 @@ app.get("/api/storage/:key", (req, res) => {
 app.put("/api/storage/:key", (req, res) => {
   const { value } = req.body || {};
   if (typeof value !== "string") return res.status(400).json({ error: "value_required" });
-  db.prepare(
-    "INSERT INTO storage (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ).run(req.params.key, value);
+  stmts.set.run(req.params.key, value);
   res.json({ key: req.params.key, value });
 });
 
 // Supprime une fiche
 app.delete("/api/storage/:key", (req, res) => {
-  db.prepare("DELETE FROM storage WHERE key = ?").run(req.params.key);
+  stmts.del.run(req.params.key);
   res.json({ deleted: true });
 });
 
